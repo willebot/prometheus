@@ -1,0 +1,62 @@
+# ORT repository configuration.
+#
+# Added to enable Open Source Review Toolkit analysis of this repository.
+# See https://oss-review-toolkit.org/ort/docs/configuration/ort-yml
+
+excludes:
+  paths:
+    - pattern: "web/ui/react-app/**"
+      reason: "OTHER"
+      comment: >-
+        WORKAROUND FOR AN ORT ANALYZER BUG — NOT a statement that this code is
+        undistributed. react-app IS shipped: build_ui.sh builds it and web.go serves it
+        at /static/react-app. Its 38 runtime dependencies are NOT covered while this
+        exclude is in place and need separate review.
+
+        react-app declares fsevents@2.3.3 directly in its own optionalDependencies.
+        fsevents is `os: [darwin]`, so pnpm correctly does not install it on a Linux
+        analyzer host, and its directory never exists.
+
+        ORT's pnpm support already anticipates exactly this — PnpmDependencyHandler
+        documents the fsevents-on-Linux case and guards on an `isInstalled` flag. But it
+        applies that guard only to TRANSITIVE dependencies, in dependenciesFor():
+
+            (dependency.dependencies + dependency.optionalDependencies)
+                .values.filter { it.isInstalled }
+
+        The DIRECT dependency path in Pnpm.kt getScopeDependencies() has no such filter:
+
+            Scope.DEPENDENCIES -> buildList {
+                addAll(dependencies.values)
+                addAll(optionalDependencies.values)   // no isInstalled filter
+            }
+
+        So the uninstalled package enters the graph, createPackage() returns null without
+        recording an issue, the reference is still marked valid, and
+        DependencyGraphBuilder.checkReferences() throws — discarding the ENTIRE analysis,
+        including all Go packages.
+
+        Because the guard DOES work transitively, the other npm projects are unaffected:
+        vite, vitest, jest and rollup reach fsevents only transitively and are filtered
+        correctly. Only a project declaring it DIRECTLY triggers the bug, and in this
+        repository that is react-app alone. mantine-ui and module/* therefore remain in
+        scope and are analysed normally.
+
+        Verified: run 1772 (scope excludes) FAILED — scope excludes cannot help, because
+        checkReferences() runs before scope exclusion. Run 1773 (excluding all of web/ui)
+        FINISHED with 306 Go packages but lost all npm coverage. This narrower exclude
+        keeps mantine-ui and module/* in scope.
+
+        Remove this exclude once the missing isInstalled filter is fixed upstream.
+
+    - pattern: "documentation/examples/**"
+      reason: "EXAMPLE_OF"
+      comment: >-
+        Example code accompanying the documentation. Not built into, linked by, or shipped
+        with the Prometheus binary, so it is out of scope for distribution compliance.
+
+        This also clears a genuine ERROR seen in ORT run 1770:
+        documentation/examples/remote_storage/go.mod pins
+        github.com/chenzhuoyu/iasm@v0.9.0, a revision that no longer exists upstream, so
+        `go list -m -json all` exits 1 and GoMod cannot resolve that module. Excluding the
+        path is correct on scope grounds independently of that error.
