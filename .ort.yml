@@ -4,33 +4,55 @@
 # See https://oss-review-toolkit.org/ort/docs/configuration/ort-yml
 
 excludes:
-  scopes:
-    - pattern: "devDependencies"
-      reason: "DEV_DEPENDENCY_OF"
+  paths:
+    - pattern: "web/ui/**"
+      reason: "OTHER"
       comment: >-
-        Build and test tooling for the web UI. vite, vitest, jest and rollup each
-        declare fsevents@2.3.3 as an optionalDependency. fsevents is marked
-        `os: [darwin]` in the pnpm lock files, so pnpm correctly does not install it
-        on a Linux analyzer host, yet the dependency edge remains in the lock file.
-        ORT's DependencyGraphBuilder.checkReferences() then finds a reference that
-        resolves to no package and aborts the whole analysis with
-        "The following references do not actually refer to packages:
-        'NPM::fsevents:2.3.3'", producing zero packages.
+        WORKAROUND FOR AN ORT ANALYZER LIMITATION — NOT a statement that this code
+        is undistributed. The web UI IS shipped: it is built by build_ui.sh and
+        embedded into the Prometheus binary, and web.go serves it. Its dependencies
+        genuinely belong in a compliance review and are NOT covered while this
+        exclude is in place. They require separate review by other means.
 
-        Excluding this scope (with skipExcluded: true) keeps ORT from traversing the
-        tooling subtree where fsevents is reachable. No distributed code is affected:
-        these packages are build-time only and are not shipped in the Prometheus
-        binary or the built UI assets.
+        Every npm project under web/ui transitively or directly references
+        fsevents@2.3.3, which is declared `os: [darwin]` in the pnpm lock files.
+        On a Linux analyzer host pnpm correctly does not install it, but the
+        dependency edge remains in the lock file. ORT's
+        DependencyGraphBuilder.checkReferences() then finds a reference resolving
+        to no package, treats it as fatal, and aborts the ENTIRE analysis —
+        including the 307 Go packages — producing zero results.
 
-    - pattern: "optionalDependencies"
-      reason: "PROVIDED_DEPENDENCY_OF"
+        Scope excludes do not help. checkReferences() validates every reference
+        collected during resolution, before scope exclusion is applied;
+        skipExcluded does not change this. Verified empirically: ORT run 1772 with
+        `devDependencies` and `optionalDependencies` scope excludes failed with the
+        identical error. This matches the ort-mcp-server knowledge base entry
+        npm-workspace-link-deps-blocking, where six runs of scope-exclusion
+        attempts failed and only path excludes succeeded.
+
+        Reachability of fsevents, for the record:
+          web/ui                        devDependencies -> vite
+          web/ui/mantine-ui             devDependencies -> vite, vitest
+          web/ui/module/codemirror-promql  devDependencies -> jest
+          web/ui/module/lezer-promql    devDependencies -> jest, rollup
+          web/ui/react-app              optionalDependencies -> fsevents (direct)
+
+        Because all five reach it, no narrower path exclude is possible.
+
+        The underlying defect is in ORT: a platform-gated optional dependency that
+        the package manager correctly declined to install should not be a fatal
+        dangling reference. Removing this exclude requires that fix upstream.
+
+    - pattern: "documentation/examples/**"
+      reason: "EXAMPLE_OF"
       comment: >-
-        web/ui/react-app declares fsevents@2.3.3 as a direct top-level
-        optionalDependency, so excluding devDependencies alone does not remove every
-        path to it. fsevents is the only optionalDependency declared anywhere in this
-        repository, so this exclude drops exactly that one darwin-only package and
-        nothing else.
+        Example code accompanying the documentation. Not built into, linked by, or
+        shipped with the Prometheus binary, so it is out of scope for distribution
+        compliance.
 
-        Runtime dependencies are unaffected and remain fully in scope: 40 under
-        web/ui/mantine-ui, 2 under web/ui/module/codemirror-promql, and 38 under
-        web/ui/react-app.
+        This also clears a genuine ERROR seen in ORT run 1770:
+        documentation/examples/remote_storage/go.mod pins
+        github.com/chenzhuoyu/iasm@v0.9.0, a revision that no longer exists
+        upstream, so `go list -m -json all` exits 1 and GoMod cannot resolve that
+        module. Excluding the path is correct on scope grounds independently of
+        that error.
