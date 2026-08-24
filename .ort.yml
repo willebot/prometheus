@@ -1,0 +1,36 @@
+# ORT repository configuration.
+#
+# Added to enable Open Source Review Toolkit analysis of this repository.
+# See https://oss-review-toolkit.org/ort/docs/configuration/ort-yml
+
+excludes:
+  scopes:
+    - pattern: "devDependencies"
+      reason: "DEV_DEPENDENCY_OF"
+      comment: >-
+        Build and test tooling for the web UI. vite, vitest, jest and rollup each
+        declare fsevents@2.3.3 as an optionalDependency. fsevents is marked
+        `os: [darwin]` in the pnpm lock files, so pnpm correctly does not install it
+        on a Linux analyzer host, yet the dependency edge remains in the lock file.
+        ORT's DependencyGraphBuilder.checkReferences() then finds a reference that
+        resolves to no package and aborts the whole analysis with
+        "The following references do not actually refer to packages:
+        'NPM::fsevents:2.3.3'", producing zero packages.
+
+        Excluding this scope (with skipExcluded: true) keeps ORT from traversing the
+        tooling subtree where fsevents is reachable. No distributed code is affected:
+        these packages are build-time only and are not shipped in the Prometheus
+        binary or the built UI assets.
+
+    - pattern: "optionalDependencies"
+      reason: "PROVIDED_DEPENDENCY_OF"
+      comment: >-
+        web/ui/react-app declares fsevents@2.3.3 as a direct top-level
+        optionalDependency, so excluding devDependencies alone does not remove every
+        path to it. fsevents is the only optionalDependency declared anywhere in this
+        repository, so this exclude drops exactly that one darwin-only package and
+        nothing else.
+
+        Runtime dependencies are unaffected and remain fully in scope: 40 under
+        web/ui/mantine-ui, 2 under web/ui/module/codemirror-promql, and 38 under
+        web/ui/react-app.
